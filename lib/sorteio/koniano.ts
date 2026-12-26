@@ -191,7 +191,6 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     olho.ax = THREE.MathUtils.clamp((e.clientX - r.left - p.x) / 350, -1, 1)
     olho.ay = THREE.MathUtils.clamp((e.clientY - r.top - p.y) / 350, -1, 1)
   }
-  addEventListener('pointermove', mouse)
   // O mixer só reescreve um osso quando o valor da animação muda. Sem devolver a pose
   // dele antes de cada quadro, o desvio do olhar se somaria até o olho sumir.
   const desviados: { osso: THREE.Bone; pose: THREE.Quaternion }[] = []
@@ -317,6 +316,9 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     mixer = new THREE.AnimationMixer(gltf.scene)
     for (const k of gltf.animations) acoes[k.name] = mixer.clipAction(k)
     ajusta()
+    // só depois do enquadramento: com a câmera ainda na origem a projeção dá NaN,
+    // que fica preso no olhar e faz a cabeça sumir
+    addEventListener('pointermove', mouse)
     observador.observe(document.body)
     const relogio = new THREE.Clock()
     renderer.setAnimationLoop(() => {
