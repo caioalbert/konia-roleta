@@ -13,6 +13,32 @@ const FALAS = {
   toque: ['Faz cócegas!', 'Quem será que leva?', 'Tô de olho na roleta!'],
 }
 
+// O modelo veio com os polegares para fora e as palmas para a frente. Só as mãos abaixadas
+// são corrigidas: nas erguidas o mesmo giro estragaria o gesto.
+const GIRO_PUNHO = THREE.MathUtils.degToRad(110)
+const MAOS_ABAIXADAS: Record<string, ('L' | 'R')[]> = {
+  Parado: ['L', 'R'],
+  Andar: ['L', 'R'],
+  Aceno: ['R'],
+  Falar: ['R'],
+  Puxar: ['R'],
+}
+
+function corrigePunhos(clipe: THREE.AnimationClip) {
+  const eixo = new THREE.Vector3(0, 1, 0)
+  for (const mao of MAOS_ABAIXADAS[clipe.name] ?? []) {
+    const trilha = clipe.tracks.find((t) => t.name === `Hand${mao}.quaternion`)
+    if (!trilha) continue
+    const giro = new THREE.Quaternion().setFromAxisAngle(eixo, mao === 'L' ? GIRO_PUNHO : -GIRO_PUNHO)
+    const pose = new THREE.Quaternion()
+    // cópia: o loader pode reaproveitar os mesmos valores em mais de uma animação
+    trilha.values = trilha.values.slice()
+    for (let i = 0; i < trilha.values.length; i += 4) {
+      pose.fromArray(trilha.values, i).multiply(giro).toArray(trilha.values, i)
+    }
+  }
+}
+
 export interface Koniano {
   /** Vai até a borda, puxa, e devolve o controle no instante em que a roda deve começar a girar. */
   puxa(): Promise<void>
@@ -44,7 +70,8 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     tela.hidden = true
     return nada
   }
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+  // folga de resolução: a página amplia este canvas durante o giro
+  renderer.setPixelRatio(Math.min(devicePixelRatio * 1.5, 2))
 
   const cena = new THREE.Scene(),
     camera = new THREE.PerspectiveCamera(20, 1, 0.1, 40)
@@ -57,22 +84,48 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
   gato.visible = false
   cena.add(gato)
 
-  // sombra de contato pintada: não há chão, só a página atrás
+  // sombra pintada: não há chão, só a página atrás
   const s = document.createElement('canvas')
   s.width = s.height = 128
   const c = s.getContext('2d')!,
     gr = c.createRadialGradient(64, 64, 4, 64, 64, 64)
-  gr.addColorStop(0, 'rgba(10,16,28,.55)')
+  gr.addColorStop(0, 'rgba(10,16,28,.75)')
+  gr.addColorStop(0.5, 'rgba(10,16,28,.45)')
   gr.addColorStop(1, 'rgba(10,16,28,0)')
   c.fillStyle = gr
   c.fillRect(0, 0, 128, 128)
-  const sombra = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.72, 0.09),
-    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(s), transparent: true, depthWrite: false }),
-  )
-  sombra.position.set(0, 0.012, -0.3)
-  sombra.visible = false
-  cena.add(sombra) // fora do gato: não pode girar junto com ele
+  const manchaDeSombra = new THREE.CanvasTexture(s)
+  function criaSombra(largura: number, fundura: number, forca: number) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(largura, fundura).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: manchaDeSombra, transparent: true, depthWrite: false }),
+    )
+    m.position.y = 0.002
+    m.visible = false
+    cena.add(m) // fora do gato: não pode subir junto quando ele pula
+    return { m, forca }
+  }
+  // uma larga para o corpo e uma escura sob cada tênis, que é o que o prende ao chão
+  const sombraCorpo = criaSombra(1, 0.95, 0.6),
+    sombrasPes = (['L', 'R'] as const).map((l) => ({ ...criaSombra(0.42, 0.6, 1), osso: `Toes${l}`, chao: 0 }))
+  const pe = new THREE.Vector3()
+  function moveSombras() {
+    let maisBaixo = Infinity
+    for (const p of sombrasPes) {
+      ossos[p.osso].getWorldPosition(pe)
+      const altura = Math.max(0, pe.y - p.chao)
+      maisBaixo = Math.min(maisBaixo, altura)
+      // quanto mais alto o pé, mais fraca a sombra
+      p.m.material.opacity = p.forca * Math.max(0, 1 - altura / 0.12)
+      p.m.position.x = pe.x - cena.position.x
+      p.m.position.z = pe.z
+      p.m.visible = gato.visible
+    }
+    sombraCorpo.m.material.opacity = sombraCorpo.forca * Math.max(0.35, 1 - maisBaixo / 0.4)
+    sombraCorpo.m.position.x = gato.position.x
+    sombraCorpo.m.position.z = 0.05
+    sombraCorpo.m.visible = gato.visible
+  }
 
   // ---------------- confete
   const N = 130,
@@ -186,10 +239,10 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     q2 = new THREE.Quaternion()
   let cima: THREE.Vector3, lado: THREE.Vector3, pescoco: THREE.Vector3
   const mouse = (e: PointerEvent) => {
-    const r = tela.getBoundingClientRect(),
+    const m = noCanvas(e.clientX, e.clientY),
       p = naTela(v.set(gato.position.x, 0.7, 0))
-    olho.ax = THREE.MathUtils.clamp((e.clientX - r.left - p.x) / 350, -1, 1)
-    olho.ay = THREE.MathUtils.clamp((e.clientY - r.top - p.y) / 350, -1, 1)
+    olho.ax = THREE.MathUtils.clamp((m.x - p.x) / 350, -1, 1)
+    olho.ay = THREE.MathUtils.clamp((m.y - p.y) / 350, -1, 1)
   }
   // O mixer só reescreve um osso quando o valor da animação muda. Sem devolver a pose
   // dele antes de cada quadro, o desvio do olhar se somaria até o olho sumir.
@@ -219,18 +272,25 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     const q = p.clone().project(camera)
     return { x: ((q.x + 1) / 2) * tela.clientWidth, y: ((1 - q.y) / 2) * tela.clientHeight }
   }
+  /** Ponto da janela em pixels do canvas, descontada a ampliação do palco durante o giro. */
+  function noCanvas(x: number, y: number) {
+    const r = tela.getBoundingClientRect(),
+      escala = r.width / tela.clientWidth || 1
+    return { x: (x - r.left) / escala, y: (y - r.top) / escala }
+  }
   function ajusta() {
+    // offset*, e não getBoundingClientRect: estas medidas ignoram a ampliação do palco
     const D = disco.offsetWidth,
-      r = palco.getBoundingClientRect(),
-      d = disco.getBoundingClientRect()
+      discoX = disco.offsetLeft,
+      discoY = disco.offsetTop
     if (!D) return
     px = D * ESCALA
     // o canvas vai até a borda esquerda da página, para ele entrar de fora
-    const esq = r.left,
-      larg = esq + (d.left - r.left) + D + Math.min(70, innerWidth - d.right),
+    const esq = palco.offsetLeft,
+      larg = esq + discoX + D + Math.min(70, innerWidth - (esq + discoX + D)),
       sobeC = 90,
       alt = D + sobeC + 40
-    Object.assign(tela.style, { left: `${-esq}px`, top: `${d.top - r.top - sobeC}px`, width: `${larg}px`, height: `${alt}px` })
+    Object.assign(tela.style, { left: `${-esq}px`, top: `${discoY - sobeC}px`, width: `${larg}px`, height: `${alt}px` })
     renderer.setSize(larg, alt, false)
     const peY = sobeC + D / 2 + D * PE,
       tg = Math.tan(THREE.MathUtils.degToRad(10))
@@ -240,7 +300,7 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     camera.lookAt(0, cy, 0)
     camera.updateProjectionMatrix()
     // origem no centro da roleta
-    centroX = (d.left + D / 2 - larg / 2) / px
+    centroX = (esq + discoX + D / 2 - larg / 2) / px
     inicioX = -larg / 2 / px - 0.4 - centroX
     cena.position.x = centroX
     cena.updateMatrixWorld(true)
@@ -307,6 +367,7 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     })
     gato.add(gltf.scene)
     gato.updateMatrixWorld(true)
+    for (const p of sombrasPes) p.chao = ossos[p.osso].getWorldPosition(pe).y
     // eixos do rosto na pose original, em que a cabeça é inclinada 15 graus
     const inv = ossos.Head.getWorldQuaternion(new THREE.Quaternion()).invert()
     cima = new THREE.Vector3(-0.267, 0.963, 0).applyQuaternion(inv)
@@ -314,7 +375,10 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     pescoco = new THREE.Vector3(0, 1, 0).applyQuaternion(ossos.Head.parent!.getWorldQuaternion(new THREE.Quaternion()).invert())
     for (const o of ['EyeL', 'EyeR', 'Head']) desviados.push({ osso: ossos[o], pose: ossos[o].quaternion.clone() })
     mixer = new THREE.AnimationMixer(gltf.scene)
-    for (const k of gltf.animations) acoes[k.name] = mixer.clipAction(k)
+    for (const k of gltf.animations) {
+      corrigePunhos(k)
+      acoes[k.name] = mixer.clipAction(k)
+    }
     ajusta()
     // só depois do enquadramento: com a câmera ainda na origem a projeção dá NaN,
     // que fica preso no olhar e faz a cabeça sumir
@@ -332,8 +396,7 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
       for (const f of [...tarefas]) f(dt)
       devolve()
       mixer.update(dt)
-      sombra.visible = gato.visible
-      sombra.position.x = gato.position.x
+      moveSombras()
       segue(dt)
       moveConfete(dt)
       if (falando > 0 && (falando -= dt) <= 0) fala.classList.remove('on')
@@ -398,9 +461,9 @@ export function criaKoniano({ palco, disco, tela, fala, calmo, passeia }: Opcoes
     },
     toque(x, y) {
       if (!carregou || !gato.visible) return false
-      const r = tela.getBoundingClientRect(),
+      const m = noCanvas(x, y),
         p = naTela(v.set(gato.position.x + centroX, 0.5, 0))
-      if (Math.abs(x - r.left - p.x) > px * 0.24 || Math.abs(y - r.top - p.y) > px * 0.5) return false
+      if (Math.abs(m.x - p.x) > px * 0.24 || Math.abs(m.y - p.y) > px * 0.5) return false
       if (livre && atual !== acoes.Andar) {
         const minha = ++ordem
         diz(FALAS.toque[minha % FALAS.toque.length])
