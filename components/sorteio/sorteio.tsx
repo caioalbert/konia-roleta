@@ -58,11 +58,17 @@ const animaQuadros = (segundos: number, quadro: (k: number) => void) =>
     requestAnimationFrame(passo)
   })
 
+const pausa = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms))
+// tempo do nome em destaque e da volta ao lugar (este casa com a transição de .palco)
+const DESTAQUE = 3600
+const VOLTA_AO_LUGAR = 900
+
 export function Sorteio() {
   const [est, setEst] = useState<Estado>(INICIAL)
   const [lido, setLido] = useState(false)
   const [girando, setGirando] = useState(false)
   const [vencedor, setVencedor] = useState<string | null>(null)
+  const [foco, setFoco] = useState(false)
   const [recado, setRecado] = useState(CONVITE)
   const [aba, setAba] = useState<'participantes' | 'configuracoes'>('participantes')
   const [apagada, setApagada] = useState<string | null>(null)
@@ -74,7 +80,6 @@ export function Sorteio() {
   const cena = useRef<HTMLCanvasElement>(null)
   const fala = useRef<HTMLDivElement>(null)
   const pino = useRef<SVGSVGElement>(null)
-  const titulo = useRef<HTMLHeadingElement>(null)
   const campo = useRef<HTMLTextAreaElement>(null)
   const koniano = useRef<Koniano | null>(null)
   const arte = useRef<HTMLCanvasElement | null>(null)
@@ -109,7 +114,7 @@ export function Sorteio() {
   useEffect(() => {
     const tela = roda.current!
     const pinta = () => {
-      const px = Math.round(tela.clientWidth * Math.min(devicePixelRatio, 2))
+      const px = Math.round(tela.clientWidth * Math.min(devicePixelRatio * 1.5, 2)) // folga para a ampliação
       if (!px) return
       arte.current = pintaRoda(nomes, px, getComputedStyle(tela).fontFamily)
       desenhaRoda(tela, arte.current, angulo.current)
@@ -142,6 +147,34 @@ export function Sorteio() {
     }
   }, [])
 
+  // ---------------- aproximação: leva a roleta ampliada para o centro da janela
+  useEffect(() => {
+    const p = palco.current!
+    const d = disco.current!
+    if (!foco) {
+      p.style.transform = ''
+      return
+    }
+    const enquadra = () => {
+      const { clientWidth: larg, clientHeight: alt } = document.documentElement
+      const D = d.offsetWidth
+      const x = d.offsetLeft + D / 2
+      const y = d.offsetTop + D / 2
+      const escala = Math.min(1.6, (Math.min(larg, alt) * 0.92) / D)
+      const dx = larg / 2 - (p.offsetLeft - scrollX + x)
+      const dy = alt / 2 - (p.offsetTop - scrollY + y)
+      p.style.transformOrigin = `${x}px ${y}px`
+      p.style.transform = `translate(${dx}px, ${dy}px) scale(${escala})`
+    }
+    enquadra()
+    addEventListener('resize', enquadra)
+    addEventListener('scroll', enquadra)
+    return () => {
+      removeEventListener('resize', enquadra)
+      removeEventListener('scroll', enquadra)
+    }
+  }, [foco])
+
   // ---------------- sorteio
   const sortear = useCallback(async () => {
     if (ocupado.current) return
@@ -159,9 +192,7 @@ export function Sorteio() {
     preparaSom()
     const calmo = matchMedia('(prefers-reduced-motion: reduce)').matches
 
-    // em tela estreita o botão fica abaixo da roleta: traz a roda para a vista
-    const r = disco.current!.getBoundingClientRect()
-    if (r.top < 0 || r.bottom > innerHeight) titulo.current?.scrollIntoView({ behavior: calmo ? 'auto' : 'smooth' })
+    setFoco(true)
 
     // o resultado sai antes do giro; a animação só o revela
     const i = inteiroSeguro(lista.length)
@@ -195,7 +226,9 @@ export function Sorteio() {
     setRecado(`Parabéns, ${nome}! Sorteio entre ${lista.length} participantes.`)
     setEst((e) => ({ ...e, vencedores: [{ nome, em: Date.now() }, ...e.vencedores] }))
     if (atual.current.som) fanfarra()
-    await koniano.current?.comemora(atual.current.confete).catch(console.error)
+    await Promise.all([koniano.current?.comemora(atual.current.confete).catch(console.error), pausa(DESTAQUE)])
+    setFoco(false)
+    await pausa(calmo ? 0 : VOLTA_AO_LUGAR)
 
     if (atual.current.remover) {
       const k = lista.indexOf(nome) // nomes repetidos: sai só um
@@ -256,7 +289,7 @@ export function Sorteio() {
 
       <main className={css.grade}>
         <section className={css.esquerda}>
-          <h1 ref={titulo} className={css.titulo}>
+          <h1 className={css.titulo}>
             {vencedor ? (
               <>
                 <b>{vencedor}</b> leva!
@@ -440,6 +473,15 @@ export function Sorteio() {
           </div>
         </aside>
       </main>
+
+      <div className={css.veu} data-ativo={foco} aria-hidden="true" />
+      {/* leitores de tela já ouvem o resultado pelo role="status" */}
+      {foco && vencedor && (
+        <div className={css.ganhador} aria-hidden="true">
+          <span>Temos um vencedor</span>
+          <b>{vencedor}</b>
+        </div>
+      )}
     </div>
   )
 }
