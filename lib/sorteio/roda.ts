@@ -7,15 +7,25 @@ const CORES = [
   ['#fff', MARINHO],
 ]
 
+/** Onde cada fatia começa e quanto ocupa, em radianos, na proporção da chance. */
+export function fatias(chances: number[]) {
+  let inicio = 0
+  return chances.map((chance) => {
+    const fatia = { inicio, tamanho: (chance / 100) * VOLTA }
+    inicio += fatia.tamanho
+    return fatia
+  })
+}
+
 /** Pinta a roda parada em um canvas à parte: girar vira só carimbar a imagem. */
-export function pintaRoda(nomes: string[], px: number, familia: string) {
+export function pintaRoda(nomes: string[], chances: number[], px: number, familia: string) {
   const arte = document.createElement('canvas')
   arte.width = arte.height = px
   const c = arte.getContext('2d')!
   const R = px / 2
   const dentro = R * 0.952
   const n = nomes.length
-  const passo = VOLTA / Math.max(n, 1)
+  const partes = fatias(chances)
   const disco = (raio: number, cor: string) => {
     c.fillStyle = cor
     c.beginPath()
@@ -30,7 +40,8 @@ export function pintaRoda(nomes: string[], px: number, familia: string) {
   nomes.forEach((nome, i) => {
     // com sobra 1, a última fatia ficaria da cor da primeira, que é sua vizinha
     const [fundo, letra] = CORES[n % 3 === 1 && i === n - 1 && n > 1 ? 1 : i % 3]
-    const a = i * passo - Math.PI / 2
+    const passo = partes[i].tamanho
+    const a = partes[i].inicio - Math.PI / 2
     c.fillStyle = fundo
     c.beginPath()
     c.moveTo(0, 0)

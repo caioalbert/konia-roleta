@@ -7,6 +7,17 @@ export function inteiroSeguro(n: number) {
   return b[0] % n
 }
 
+/** Índice sorteado conforme a chance de cada um; as chances podem somar qualquer total. */
+export function sorteiaPorChance(chances: number[]) {
+  const total = chances.reduce((s, c) => s + c, 0)
+  let ponto = (inteiroSeguro(2 ** 32) / 2 ** 32) * total
+  for (let i = 0; i < chances.length; i++) {
+    ponto -= chances[i]
+    if (ponto < 0) return i
+  }
+  return chances.length - 1 // sobra de arredondamento
+}
+
 export function embaralhar<T>(itens: T[]) {
   const a = [...itens]
   for (let i = a.length - 1; i > 0; i--) {

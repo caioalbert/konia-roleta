@@ -252,6 +252,13 @@
 .lista li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--linha); font-weight: 500; }
 .lista li:first-child { border: 0; }
 .lista time { color: var(--cinza); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.chances { max-height: 260px; overflow: auto; }
+.chances li { display: flex; align-items: center; gap: 8px; padding: 5px 2px; border-top: 1px solid var(--linha); font-size: 13px; }
+.chances li:first-child { border: 0; }
+.chances span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chances input { width: 78px; min-height: 34px; padding: 0 8px; border: 1px solid var(--campo); border-radius: 5px; background: var(--fundo); text-align: right; }
+.chances [data-fixa='true'] span { color: var(--azul); font-weight: 600; }
+.chances [data-fixa='true'] input { border-color: var(--azul); }
 .vazio { margin-top: 22px; color: var(--cinza); font-size: 13px; }
 
 @media (max-width: 900px) {
@@ -269,7 +276,7 @@
 /* alvo de toque confortável; 16px impede o iPhone de dar zoom no campo */
 @media (pointer: coarse) {
   .botao, .abas button { min-height: 44px; }
-  .nomes, .campo input[type='text'] { font-size: 16px; }
+  .nomes, .campo input[type='text'], .chances input { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .fala, .girar, .palco, .veu { transition: none; }
