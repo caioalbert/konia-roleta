@@ -1,0 +1,445 @@
+'use client'
+
+import { ArrowUpRight, Maximize, Shuffle, Trash2, Volume2, VolumeX } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { embaralhar, inteiroSeguro } from '@/lib/sorteio/aleatorio'
+import type { Koniano } from '@/lib/sorteio/koniano'
+import { desenhaRoda, pintaRoda, VOLTA } from '@/lib/sorteio/roda'
+import { fanfarra, preparaSom, tique } from '@/lib/sorteio/som'
+import css from './sorteio.module.css'
+
+const CHAVE = 'konia-sorteio'
+const CONVITE = 'Adicione os participantes, gire a roleta e descubra o vencedor.\nSorteio com aleatoriedade criptográfica.'
+// nomes fictícios, só para a página abrir com a roleta cheia
+const EXEMPLO = [
+  'Ana Souza',
+  'Bruno Lima',
+  'Carla Mendes',
+  'Diego Rocha',
+  'Eduarda Alves',
+  'Felipe Costa',
+  'Gabriela Nunes',
+  'Henrique Dias',
+  'Isabela Martins',
+  'João Pereira',
+]
+
+interface Vencedor {
+  nome: string
+  em: number
+}
+const INICIAL = {
+  nomes: EXEMPLO.join('\n'),
+  vencedores: [] as Vencedor[],
+  remover: false,
+  som: true,
+  chamada: 'Quem leva hoje?',
+  duracao: 6,
+  passeio: true,
+  confete: true,
+}
+type Estado = typeof INICIAL
+
+const separa = (texto: string) =>
+  texto
+    .split('\n')
+    .map((s) => s.replace(/\t+/g, ' ').trim())
+    .filter(Boolean)
+
+const animaQuadros = (segundos: number, quadro: (k: number) => void) =>
+  new Promise<void>((ok) => {
+    const inicio = performance.now()
+    const passo = (t: number) => {
+      const k = Math.min(1, Math.max(0, (t - inicio) / 1000 / segundos))
+      quadro(k)
+      if (k < 1) requestAnimationFrame(passo)
+      else ok()
+    }
+    requestAnimationFrame(passo)
+  })
+
+export function Sorteio() {
+  const [est, setEst] = useState<Estado>(INICIAL)
+  const [lido, setLido] = useState(false)
+  const [girando, setGirando] = useState(false)
+  const [vencedor, setVencedor] = useState<string | null>(null)
+  const [recado, setRecado] = useState(CONVITE)
+  const [aba, setAba] = useState<'participantes' | 'configuracoes'>('participantes')
+  const [apagada, setApagada] = useState<string | null>(null)
+  const [cheia, setCheia] = useState(false)
+
+  const palco = useRef<HTMLDivElement>(null)
+  const disco = useRef<HTMLDivElement>(null)
+  const roda = useRef<HTMLCanvasElement>(null)
+  const cena = useRef<HTMLCanvasElement>(null)
+  const fala = useRef<HTMLDivElement>(null)
+  const pino = useRef<SVGSVGElement>(null)
+  const titulo = useRef<HTMLHeadingElement>(null)
+  const campo = useRef<HTMLTextAreaElement>(null)
+  const koniano = useRef<Koniano | null>(null)
+  const arte = useRef<HTMLCanvasElement | null>(null)
+  const angulo = useRef(0)
+  const ocupado = useRef(false)
+  // as animações duram segundos: leem daqui o valor atual, não o do clique
+  const atual = useRef(est)
+  atual.current = est
+
+  const nomes = useMemo(() => separa(est.nomes), [est.nomes])
+  const muda = useCallback((parte: Partial<Estado>) => setEst((e) => ({ ...e, ...parte })), [])
+
+  // ---------------- dados guardados só neste navegador
+  useEffect(() => {
+    try {
+      muda(JSON.parse(localStorage.getItem(CHAVE) ?? '{}'))
+    } catch {
+      // sem armazenamento, a página funciona igual
+    }
+    setLido(true)
+  }, [muda])
+  useEffect(() => {
+    if (!lido) return // não sobrescreve o que estava salvo com o exemplo
+    try {
+      localStorage.setItem(CHAVE, JSON.stringify(est))
+    } catch {
+      // idem
+    }
+  }, [est, lido])
+
+  // ---------------- roda
+  useEffect(() => {
+    const tela = roda.current!
+    const pinta = () => {
+      const px = Math.round(tela.clientWidth * Math.min(devicePixelRatio, 2))
+      if (!px) return
+      arte.current = pintaRoda(nomes, px, getComputedStyle(tela).fontFamily)
+      desenhaRoda(tela, arte.current, angulo.current)
+    }
+    angulo.current = 0
+    const olho = new ResizeObserver(pinta)
+    olho.observe(tela)
+    void document.fonts.ready.then(pinta)
+    return () => olho.disconnect()
+  }, [nomes])
+
+  // ---------------- personagem: baixado depois da página, para o sorteio abrir rápido
+  useEffect(() => {
+    let vivo = true
+    void import('@/lib/sorteio/koniano').then(({ criaKoniano }) => {
+      if (!vivo) return
+      koniano.current = criaKoniano({
+        palco: palco.current!,
+        disco: disco.current!,
+        tela: cena.current!,
+        fala: fala.current!,
+        calmo: matchMedia('(prefers-reduced-motion: reduce)').matches,
+        passeia: () => atual.current.passeio && !ocupado.current,
+      })
+    })
+    return () => {
+      vivo = false
+      koniano.current?.descarta()
+      koniano.current = null
+    }
+  }, [])
+
+  // ---------------- sorteio
+  const sortear = useCallback(async () => {
+    if (ocupado.current) return
+    const lista = separa(atual.current.nomes)
+    if (lista.length < 2) {
+      setRecado('Coloque pelo menos dois nomes na lista para sortear.')
+      setAba('participantes')
+      campo.current?.focus()
+      return
+    }
+    ocupado.current = true
+    setGirando(true)
+    setVencedor(null)
+    setRecado('Girando a roleta…')
+    preparaSom()
+    const calmo = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    // em tela estreita o botão fica abaixo da roleta: traz a roda para a vista
+    const r = disco.current!.getBoundingClientRect()
+    if (r.top < 0 || r.bottom > innerHeight) titulo.current?.scrollIntoView({ behavior: calmo ? 'auto' : 'smooth' })
+
+    // o resultado sai antes do giro; a animação só o revela
+    const i = inteiroSeguro(lista.length)
+    const nome = lista[i]
+    const passo = VOLTA / lista.length
+    // o personagem é enfeite: se ele falhar, o sorteio segue
+    await koniano.current?.puxa().catch(console.error)
+
+    const noPonteiro = (i + 0.5 + (Math.random() - 0.5) * 0.7) * passo
+    const falta = (((-noPonteiro - angulo.current) % VOLTA) + VOLTA) % VOLTA
+    const de = angulo.current
+    const { duracao } = atual.current
+    const delta = falta + VOLTA * (calmo ? 0 : Math.round(duracao * 0.9))
+    const pinos = Math.min(lista.length, 40)
+    let fatia = Math.floor((angulo.current / VOLTA) * pinos)
+    let batida = 0
+    await animaQuadros(calmo ? 0.5 : duracao, (k) => {
+      angulo.current = de + delta * (1 - (1 - k) ** 3.4)
+      const agora = Math.floor((angulo.current / VOLTA) * pinos)
+      if (agora !== fatia) {
+        fatia = agora
+        batida = 1
+        if (atual.current.som) tique()
+      }
+      batida *= 0.82
+      if (pino.current) pino.current.style.transform = `translateX(-50%) rotate(${k < 1 ? batida * 14 : 0}deg)`
+      if (roda.current && arte.current) desenhaRoda(roda.current, arte.current, angulo.current)
+    })
+
+    setVencedor(nome)
+    setRecado(`Parabéns, ${nome}! Sorteio entre ${lista.length} participantes.`)
+    setEst((e) => ({ ...e, vencedores: [{ nome, em: Date.now() }, ...e.vencedores] }))
+    if (atual.current.som) fanfarra()
+    await koniano.current?.comemora(atual.current.confete).catch(console.error)
+
+    if (atual.current.remover) {
+      const k = lista.indexOf(nome) // nomes repetidos: sai só um
+      muda({ nomes: lista.filter((_, j) => j !== k).join('\n') })
+    }
+    ocupado.current = false
+    setGirando(false)
+  }, [muda])
+
+  useEffect(() => {
+    const tecla = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat || (e.target as Element).closest('input,textarea,button')) return
+      e.preventDefault()
+      void sortear()
+    }
+    const mudouTela = () => setCheia(Boolean(document.fullscreenElement))
+    addEventListener('keydown', tecla)
+    document.addEventListener('fullscreenchange', mudouTela)
+    return () => {
+      removeEventListener('keydown', tecla)
+      document.removeEventListener('fullscreenchange', mudouTela)
+    }
+  }, [sortear])
+
+  const alternaTela = async () => {
+    try {
+      await (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())
+    } catch {
+      setRecado('Este navegador não permitiu a tela cheia.')
+    }
+  }
+  const podeDesfazer = Boolean(apagada) && !est.nomes.trim()
+  const limpar = () => {
+    muda({ nomes: podeDesfazer ? apagada! : '' })
+    setApagada(podeDesfazer ? null : est.nomes)
+  }
+
+  const palavras = (est.chamada.trim() || INICIAL.chamada).split(' ')
+  const ultima = palavras.pop()
+  const chance = nomes.length
+    ? (100 / nomes.length).toLocaleString('pt-BR', { maximumFractionDigits: nomes.length > 99 ? 2 : 1 })
+    : '0'
+
+  return (
+    <div className={css.pagina}>
+      <header className={css.topo}>
+        <img src="/logo-konia.png" alt="Konia" width={94} height={34} />
+        <p className={css.etiqueta}>Sorteio interno</p>
+        <button type="button" className={css.botao} aria-pressed={est.som} onClick={() => muda({ som: !est.som })}>
+          {est.som ? <Volume2 /> : <VolumeX />}
+          <span>{est.som ? 'Som ligado' : 'Som desligado'}</span>
+        </button>
+        <button type="button" className={css.botao} onClick={alternaTela}>
+          <Maximize />
+          <span>{cheia ? 'Sair da tela cheia' : 'Tela cheia'}</span>
+        </button>
+      </header>
+
+      <main className={css.grade}>
+        <section className={css.esquerda}>
+          <h1 ref={titulo} className={css.titulo}>
+            {vencedor ? (
+              <>
+                <b>{vencedor}</b> leva!
+              </>
+            ) : (
+              <>
+                {palavras.join(' ')} <b>{ultima}</b>
+              </>
+            )}
+          </h1>
+          <p className={css.sub} role="status">
+            {recado}
+          </p>
+
+          <div ref={palco} className={css.palco}>
+            <div
+              ref={disco}
+              className={css.disco}
+              onClick={(e) => {
+                if (!koniano.current?.toque(e.clientX, e.clientY)) void sortear()
+              }}
+            >
+              <canvas ref={roda} className={css.roda} role="img" aria-label={`Roleta com ${nomes.length} participantes`} />
+              <svg ref={pino} className={css.pino} viewBox="0 0 30 44" aria-hidden="true">
+                <path d="M15 43 4.5 21A13 13 0 1 1 25.5 21Z" fill="#172337" stroke="#fff" strokeWidth="1.5" />
+                <circle cx="15" cy="14" r="5" fill="#9bd33c" />
+              </svg>
+              <button
+                type="button"
+                className={css.girar}
+                disabled={girando}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void sortear()
+                }}
+              >
+                GIRAR<small>ESPAÇO</small>
+              </button>
+            </div>
+            <canvas ref={cena} className={css.cena} aria-hidden="true" />
+            <div ref={fala} className={css.fala} aria-hidden="true" />
+          </div>
+          <p className={css.conta}>
+            <span>
+              <b>{nomes.length}</b> na roleta
+            </span>
+            <span>
+              Chance de <b>{chance}%</b> cada
+            </span>
+          </p>
+        </section>
+
+        <aside className={css.lado}>
+          <div className={css.abas} role="tablist">
+            <button
+              type="button"
+              role="tab"
+              id="aba-p"
+              aria-controls="painel-p"
+              aria-selected={aba === 'participantes'}
+              onClick={() => setAba('participantes')}
+            >
+              Participantes
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="aba-c"
+              aria-controls="painel-c"
+              aria-selected={aba === 'configuracoes'}
+              onClick={() => setAba('configuracoes')}
+            >
+              Configurações
+            </button>
+          </div>
+
+          <div className={css.cartao} id="painel-p" role="tabpanel" aria-labelledby="aba-p" hidden={aba !== 'participantes'}>
+            <div className={css.linha}>
+              <h2>
+                <label htmlFor="nomes">Lista de participantes</label>
+              </h2>
+              <span className={css.selo}>{nomes.length === 1 ? '1 pessoa' : `${nomes.length} pessoas`}</span>
+            </div>
+            <textarea
+              ref={campo}
+              id="nomes"
+              className={css.nomes}
+              spellCheck={false}
+              aria-describedby="dica"
+              disabled={girando}
+              value={est.nomes}
+              onChange={(e) => {
+                muda({ nomes: e.target.value })
+                setApagada(null)
+              }}
+            />
+            <p id="dica" className={css.dica}>
+              Um nome por linha. Cole direto de uma planilha.
+            </p>
+            <div className={css.dois}>
+              <button
+                type="button"
+                className={css.botao}
+                disabled={girando}
+                onClick={() => muda({ nomes: embaralhar(nomes).join('\n') })}
+              >
+                <Shuffle /> Embaralhar
+              </button>
+              <button type="button" className={css.botao} disabled={girando} onClick={limpar}>
+                <Trash2 /> {podeDesfazer ? 'Desfazer' : 'Limpar'}
+              </button>
+            </div>
+            <label className={css.marca}>
+              <input type="checkbox" checked={est.remover} onChange={(e) => muda({ remover: e.target.checked })} />
+              Remover o vencedor da roleta após o sorteio
+            </label>
+            <button type="button" className={css.sortear} disabled={girando} onClick={() => void sortear()}>
+              Sortear agora
+              <span>
+                <ArrowUpRight />
+              </span>
+            </button>
+          </div>
+
+          <div className={css.cartao} id="painel-c" role="tabpanel" aria-labelledby="aba-c" hidden={aba !== 'configuracoes'}>
+            <h2>Configurações</h2>
+            <label className={css.campo}>
+              Título da página
+              <input type="text" maxLength={40} value={est.chamada} onChange={(e) => muda({ chamada: e.target.value })} />
+            </label>
+            <label className={css.campo}>
+              <span>
+                Duração do giro <output>{est.duracao} s</output>
+              </span>
+              <input
+                type="range"
+                min={3}
+                max={15}
+                value={est.duracao}
+                onChange={(e) => muda({ duracao: Number(e.target.value) })}
+              />
+            </label>
+            <label className={css.marca}>
+              <input type="checkbox" checked={est.passeio} onChange={(e) => muda({ passeio: e.target.checked })} />
+              Koniano passeia enquanto espera
+            </label>
+            <label className={css.marca}>
+              <input type="checkbox" checked={est.confete} onChange={(e) => muda({ confete: e.target.checked })} />
+              Soltar confete para o vencedor
+            </label>
+          </div>
+
+          <div className={css.cartao}>
+            <div className={css.linha}>
+              <h2>Vencedores</h2>
+              {est.vencedores.length > 0 && (
+                <button type="button" className={css.botao} onClick={() => muda({ vencedores: [] })}>
+                  Limpar
+                </button>
+              )}
+            </div>
+            {est.vencedores.length ? (
+              <ol className={css.lista}>
+                {est.vencedores.map((v) => (
+                  <li key={v.em}>
+                    <span>{v.nome}</span>
+                    <time dateTime={new Date(v.em).toISOString()}>
+                      {new Date(v.em).toLocaleString('pt-BR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </time>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className={css.vazio}>Nenhum sorteio realizado ainda.</p>
+            )}
+          </div>
+        </aside>
+      </main>
+    </div>
+  )
+}
