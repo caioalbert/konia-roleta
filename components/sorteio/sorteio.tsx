@@ -2,9 +2,10 @@
 
 import { ArrowUpRight, Maximize, Shuffle, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { embaralhar, inteiroSeguro } from '@/lib/sorteio/aleatorio'
+import { embaralhar, inteiroSeguro, sorteiaPorChance } from '@/lib/sorteio/aleatorio'
+import { calculaChances, type ChancesFixas, defineChance } from '@/lib/sorteio/chances'
 import type { Koniano } from '@/lib/sorteio/koniano'
-import { desenhaRoda, pintaRoda, VOLTA } from '@/lib/sorteio/roda'
+import { desenhaRoda, fatias, pintaRoda, VOLTA } from '@/lib/sorteio/roda'
 import { fanfarra, preparaSom, tique } from '@/lib/sorteio/som'
 import css from './sorteio.module.css'
 
@@ -37,6 +38,7 @@ const INICIAL = {
   duracao: 6,
   passeio: true,
   confete: true,
+  chances: {} as ChancesFixas,
 }
 type Estado = typeof INICIAL
 
@@ -45,6 +47,9 @@ const separa = (texto: string) =>
     .split('\n')
     .map((s) => s.replace(/\t+/g, ' ').trim())
     .filter(Boolean)
+
+const emPorcento = (valor: number, casas = 1) => valor.toLocaleString('pt-BR', { maximumFractionDigits: casas })
+const temFixa = (nomes: string[], fixas: ChancesFixas) => nomes.some((n) => Object.hasOwn(fixas, n))
 
 const animaQuadros = (segundos: number, quadro: (k: number) => void) =>
   new Promise<void>((ok) => {
@@ -62,6 +67,38 @@ const pausa = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms))
 // tempo do nome em destaque e da volta ao lugar (este casa com a transição de .palco)
 const DESTAQUE = 3600
 const VOLTA_AO_LUGAR = 900
+
+interface CampoChanceProps {
+  nome: string
+  chance: number
+  disabled: boolean
+  aoDefinir: (valor: number) => void
+}
+
+function CampoChance({ nome, chance, disabled, aoDefinir }: CampoChanceProps) {
+  // o que está sendo digitado só vale ao sair do campo: recalcular a cada tecla atrapalharia
+  const [rascunho, setRascunho] = useState<string | null>(null)
+  const confirma = () => {
+    if (rascunho?.trim() && Number.isFinite(Number(rascunho))) aoDefinir(Number(rascunho))
+    setRascunho(null)
+  }
+  return (
+    <input
+      type="number"
+      min={0}
+      max={100}
+      step="any"
+      aria-label={`Chance de ${nome}, em porcentagem`}
+      disabled={disabled}
+      value={rascunho ?? Number(chance.toFixed(2))}
+      onChange={(e) => setRascunho(e.target.value)}
+      onBlur={confirma}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur()
+      }}
+    />
+  )
+}
 
 export function Sorteio() {
   const [est, setEst] = useState<Estado>(INICIAL)
@@ -90,6 +127,8 @@ export function Sorteio() {
   atual.current = est
 
   const nomes = useMemo(() => separa(est.nomes), [est.nomes])
+  const chances = useMemo(() => calculaChances(nomes, est.chances), [nomes, est.chances])
+  const personalizada = temFixa(nomes, est.chances)
   const muda = useCallback((parte: Partial<Estado>) => setEst((e) => ({ ...e, ...parte })), [])
 
   // ---------------- dados guardados só neste navegador
@@ -116,7 +155,7 @@ export function Sorteio() {
     const pinta = () => {
       const px = Math.round(tela.clientWidth * Math.min(devicePixelRatio * 1.5, 2)) // folga para a ampliação
       if (!px) return
-      arte.current = pintaRoda(nomes, px, getComputedStyle(tela).fontFamily)
+      arte.current = pintaRoda(nomes, chances, px, getComputedStyle(tela).fontFamily)
       desenhaRoda(tela, arte.current, angulo.current)
     }
     angulo.current = 0
@@ -124,7 +163,7 @@ export function Sorteio() {
     olho.observe(tela)
     void document.fonts.ready.then(pinta)
     return () => olho.disconnect()
-  }, [nomes])
+  }, [nomes, chances])
 
   // ---------------- personagem: baixado depois da página, para o sorteio abrir rápido
   useEffect(() => {
@@ -195,13 +234,15 @@ export function Sorteio() {
     setFoco(true)
 
     // o resultado sai antes do giro; a animação só o revela
-    const i = inteiroSeguro(lista.length)
+    const comChances = temFixa(lista, atual.current.chances)
+    const daLista = calculaChances(lista, atual.current.chances)
+    const i = comChances ? sorteiaPorChance(daLista) : inteiroSeguro(lista.length)
     const nome = lista[i]
-    const passo = VOLTA / lista.length
+    const fatiaDele = fatias(daLista)[i]
     // o personagem é enfeite: se ele falhar, o sorteio segue
     await koniano.current?.puxa().catch(console.error)
 
-    const noPonteiro = (i + 0.5 + (Math.random() - 0.5) * 0.7) * passo
+    const noPonteiro = fatiaDele.inicio + (0.5 + (Math.random() - 0.5) * 0.7) * fatiaDele.tamanho
     const falta = (((-noPonteiro - angulo.current) % VOLTA) + VOLTA) % VOLTA
     const de = angulo.current
     const { duracao } = atual.current
@@ -223,7 +264,7 @@ export function Sorteio() {
     })
 
     setVencedor(nome)
-    setRecado(`Parabéns, ${nome}! Sorteio entre ${lista.length} participantes.`)
+    setRecado(`Parabéns, ${nome}! Sorteio entre ${lista.length} participantes${comChances ? ', com chances personalizadas' : ''}.`)
     setEst((e) => ({ ...e, vencedores: [{ nome, em: Date.now() }, ...e.vencedores] }))
     if (atual.current.som) fanfarra()
     await Promise.all([koniano.current?.comemora(atual.current.confete).catch(console.error), pausa(DESTAQUE)])
@@ -268,9 +309,7 @@ export function Sorteio() {
 
   const palavras = (est.chamada.trim() || INICIAL.chamada).split(' ')
   const ultima = palavras.pop()
-  const chance = nomes.length
-    ? (100 / nomes.length).toLocaleString('pt-BR', { maximumFractionDigits: nomes.length > 99 ? 2 : 1 })
-    : '0'
+  const chance = nomes.length ? emPorcento(100 / nomes.length, nomes.length > 99 ? 2 : 1) : '0'
 
   return (
     <div className={css.pagina}>
@@ -337,7 +376,13 @@ export function Sorteio() {
               <b>{nomes.length}</b> na roleta
             </span>
             <span>
-              Chance de <b>{chance}%</b> cada
+              {personalizada ? (
+                <b>Chances personalizadas</b>
+              ) : (
+                <>
+                  Chance de <b>{chance}%</b> cada
+                </>
+              )}
             </span>
           </p>
         </section>
@@ -440,6 +485,30 @@ export function Sorteio() {
               <input type="checkbox" checked={est.confete} onChange={(e) => muda({ confete: e.target.checked })} />
               Soltar confete para o vencedor
             </label>
+
+            <div className={css.linha}>
+              <h2>Chance de cada um</h2>
+              {personalizada && (
+                <button type="button" className={css.botao} disabled={girando} onClick={() => muda({ chances: {} })}>
+                  Igualar
+                </button>
+              )}
+            </div>
+            <p className={css.dica}>Mude a porcentagem de quem quiser: as demais se ajustam para somar 100%.</p>
+            <ul className={css.chances}>
+              {nomes.map((nome, i) => (
+                <li key={`${i}-${nome}`} data-fixa={Object.hasOwn(est.chances, nome)}>
+                  <span>{nome}</span>
+                  <CampoChance
+                    nome={nome}
+                    chance={chances[i]}
+                    disabled={girando}
+                    aoDefinir={(valor) => muda({ chances: defineChance(nomes, est.chances, nome, valor) })}
+                  />
+                  %
+                </li>
+              ))}
+            </ul>
           </div>
 
           <div className={css.cartao}>
