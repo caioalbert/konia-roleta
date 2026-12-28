@@ -134,7 +134,7 @@
 .pagina .girar:hover:not(:disabled) { box-shadow: 0 6px 22px #17233765; }
 .marcaCentro {
   display: block;
-  width: 78%;
+  width: 58.5%;
   height: auto;
   aspect-ratio: 1;
   object-fit: contain;
