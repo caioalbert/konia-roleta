@@ -359,13 +359,16 @@ export function Sorteio() {
               <button
                 type="button"
                 className={css.girar}
+                aria-label="Girar roleta"
+                aria-keyshortcuts="Space"
+                title="Girar roleta (Espaço)"
                 disabled={girando}
                 onClick={(e) => {
                   e.stopPropagation()
                   void sortear()
                 }}
               >
-                GIRAR<small>ESPAÇO</small>
+                <img src="/konia-mark.png" alt="" draggable={false} className={css.marcaCentro} />
               </button>
             </div>
             <canvas ref={cena} className={css.cena} aria-hidden="true" />
