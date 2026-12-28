@@ -123,18 +123,25 @@
   inset: 36.8%;
   border: 5px solid #fff;
   border-radius: 50%;
-  background: var(--marinho);
-  color: #fff;
-  font-size: clamp(11px, 1.6vw, 15px);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  line-height: 1.3;
+  display: grid;
+  place-items: center;
+  background: #fff;
   box-shadow: 0 6px 18px #17233740;
-  transition: background 0.15s;
+  transition: box-shadow 0.15s;
+  overflow: hidden;
 }
 .pagina .girar:disabled { opacity: 1; }
-.pagina .girar:hover:not(:disabled) { background: #22324e; }
-.girar small { display: block; font-size: 9px; font-weight: 600; letter-spacing: 0.09em; color: #aab3c2; }
+.pagina .girar:hover:not(:disabled) { box-shadow: 0 6px 22px #17233765; }
+.marcaCentro {
+  display: block;
+  width: 58.5%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  pointer-events: none;
+  transition: transform 0.15s;
+}
+.pagina .girar:hover:not(:disabled) .marcaCentro { transform: scale(1.05); }
 .cena { position: absolute; z-index: 2; max-width: none; pointer-events: none; }
 .fala {
   position: absolute;
@@ -272,13 +279,12 @@
   .etiqueta { font-size: 10px; }
   .topo .botao span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
-@media (hover: none) { .girar small { display: none; } }
 /* alvo de toque confortável; 16px impede o iPhone de dar zoom no campo */
 @media (pointer: coarse) {
   .botao, .abas button { min-height: 44px; }
   .nomes, .campo input[type='text'], .chances input { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .fala, .girar, .palco, .veu { transition: none; }
+  .fala, .girar, .marcaCentro, .palco, .veu { transition: none; }
   .ganhador { animation: none; }
 }
